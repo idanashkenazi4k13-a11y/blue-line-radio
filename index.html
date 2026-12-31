@@ -68,7 +68,7 @@ const CHANNELS = [
 ];
 const PREFIX = 'blpd-radio-x7k2-';
 const SLOTS = 24;
-let callsign = '', myStream = null, peer = null, mySlot = 0, currentChannel = null;
+let callsign = '', myStream = null, sendStream = null, micGain = null, currentChannel = null;
 
 let audioCtx = null, talking = false;
 
@@ -144,7 +144,12 @@ async function getMic(){
       return false;
     }
   }
-  myStream.getAudioTracks().forEach(t => t.enabled = false);
+  ensureAudio();
+  const src = audioCtx.createMediaStreamSource(myStream);
+  micGain = audioCtx.createGain(); micGain.gain.value = 0;
+  const dest = audioCtx.createMediaStreamDestination();
+  src.connect(micGain).connect(dest);
+  sendStream = dest.stream;
   return true;
 }
 
@@ -164,7 +169,7 @@ function ensurePeer(id, name){
   const pc = new RTCPeerConnection(ICE);
   const entry = { pc, name:name||'', talking:false, lastSeen:Date.now() };
   peers[id]=entry;
-  myStream.getTracks().forEach(t=>pc.addTrack(t, myStream));
+  sendStream.getTracks().forEach(t=>pc.addTrack(t, sendStream));
   pc.ontrack = e=>playRemote(e.streams[0]);
   pc.onicecandidate = e=>{ if(e.candidate) publish({type:'ice', to:id, candidate:e.candidate}); };
   pc.onconnectionstatechange = ()=>{ refreshRoster(); };
@@ -237,9 +242,9 @@ async function joinChannel(channel){
 
 // ---------- push to talk ----------
 function setTalking(on){
-  if(on===talking || !myStream || !currentChannel) return;
+  if(on===talking || !micGain || !currentChannel) return;
   talking = on;
-  myStream.getAudioTracks().forEach(t => t.enabled = on);
+  micGain.gain.value = on ? 1 : 0;
   $('ptt').classList.toggle('talking', on);
   $('ptt').textContent = on ? '🔴 משדר…' : '🎙️ החזק כדי לשדר';
   if(on){ staticBurst(0.1); beep(1200,0.07,0.08); } else { beep(880,0.09); }
@@ -262,6 +267,10 @@ $('enterBtn').onclick = async () => {
   renderChannels();
 };
 $('callsign').addEventListener('keydown', e=>{ if(e.key==='Enter') $('enterBtn').click(); });
+document.addEventListener('pointerdown', ()=>{
+  ensureAudio();
+  document.querySelectorAll('audio').forEach(el=>el.play().catch(()=>{}));
+});
 renderChannels();
 </script>
 </body>
