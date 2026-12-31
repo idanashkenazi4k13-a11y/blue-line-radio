@@ -165,6 +165,7 @@ const ICE = { iceServers:[
   { urls:'turn:openrelay.metered.ca:443', username:'openrelayproject', credential:'openrelayproject' },
   { urls:'turn:openrelay.metered.ca:443?transport=tcp', username:'openrelayproject', credential:'openrelayproject' },
 ]};
+let channelBusy=false, busyTimer=null;
 let recorder=null, recChunks=[], recTimer=null;
 let mqttClient=null, myId=Math.random().toString(36).slice(2,10), peers={}, heartbeat=null;
 function topic(){ return 'blpd-radio-x7k2/' + currentChannel; }
@@ -208,15 +209,20 @@ async function onSignal(msg){
     try{ await entry.pc.addIceCandidate(msg.candidate); }catch(e){}
   } else if(msg.type==='talking'){
     entry.talking = msg.on;
-    if(msg.on){ staticBurst(); setStatus('🎙️ ' + (entry.name||'מישהו') + ' משדר'); }
-    else { beep(880,0.09); setStatus(''); }
-    refreshRoster();
+    if(msg.on){
+      channelBusy=true; clearTimeout(busyTimer);
+      busyTimer=setTimeout(()=>{ channelBusy=false; updatePtt(); }, 12000);
+      staticBurst(); setStatus('🎙️ ' + (entry.name||'מישהו') + ' משדר — הערוץ תפוס');
+    } else {
+      beep(880,0.09); setStatus('');
+    }
+    updatePtt(); refreshRoster();
   } else if(msg.type==='clip'){
     staticBurst();
     setStatus('🎙️ ' + (entry.name||'מישהו') + ' משדר');
     const el=document.createElement('audio');
     el.src='data:'+msg.mime+';base64,'+msg.data;
-    el.onended=()=>{ beep(880,0.09); setStatus(''); el.remove(); };
+    el.onended=()=>{ beep(880,0.09); setStatus(''); channelBusy=false; updatePtt(); el.remove(); };
     document.body.appendChild(el);
     el.play().catch(()=>{});
   } else if(msg.type==='bye'){
@@ -255,7 +261,15 @@ async function joinChannel(channel){
 }
 
 // ---------- push to talk ----------
+function updatePtt(){
+  const b=$('ptt');
+  if(talking) return;
+  b.disabled = channelBusy;
+  b.textContent = channelBusy ? '🔒 הערוץ תפוס…' : '🎙️ החזק כדי לשדר';
+  b.style.opacity = channelBusy ? '0.55' : '1';
+}
 function setTalking(on){
+  if(on && channelBusy) return;
   if(on===talking || !micGain || !currentChannel) return;
   talking = on;
   micGain.gain.value = on ? 1 : 0;
