@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Blue Line PD — אתר קשר</title>
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin:0; font-family: system-ui, "Segoe UI", Arial, sans-serif; background:#0a1628; color:#eaf2ff; min-height:100vh; }
@@ -50,6 +50,7 @@
 
   <div id="radioBox" style="display:none">
     <div id="status"></div>
+    <div class="card" id="rosterBox" style="text-align:center;font-size:17px;line-height:1.7"></div>
     <button id="ptt">🎙️ החזק כדי לשדר</button>
     <p class="sub" style="margin-top:12px">במחשב אפשר גם להחזיק את מקש <b>Alt</b></p>
   </div>
@@ -68,7 +69,7 @@ const CHANNELS = [
 const PREFIX = 'blpd-radio-x7k2-';
 const SLOTS = 24;
 let callsign = '', myStream = null, peer = null, mySlot = 0, currentChannel = null;
-let conns = {};   // slot -> {data, call, name, talking}
+
 let audioCtx = null, talking = false;
 
 const $ = id => document.getElementById(id);
@@ -89,11 +90,17 @@ function renderChannels(){
     </div>`).join('');
 }
 function rosterText(){
+  const others = Object.values(peers).filter(p=>p.name);
   const names = [callsign + ' (אני)'];
-  Object.values(conns).forEach(c => { if(c.name) names.push(c.name + (c.talking ? ' 🎙️' : '')); });
-  return names.join(' · ');
+  others.forEach(p => names.push(p.name + (p.talking ? ' 🎙️ משדר' : '')));
+  return '👥 בקשר עכשיו (' + names.length + '): ' + names.join(' · ') +
+    (others.length===0 ? ' — מחכה שעוד מישהו ייכנס לאותו ערוץ' : '');
 }
-function refreshRoster(){ if(currentChannel){ const el=$('who-'+currentChannel); if(el) el.innerHTML = rosterText(); } }
+function refreshRoster(){
+  if(!currentChannel) return;
+  const el=$('who-'+currentChannel); if(el) el.innerHTML = rosterText();
+  const box=$('rosterBox'); if(box) box.innerHTML = rosterText();
+}
 
 // ---------- radio sound ----------
 function ensureAudio(){
@@ -141,101 +148,91 @@ async function getMic(){
   return true;
 }
 
-// ---------- peer mesh ----------
-function peerId(channel, slot){ return PREFIX + channel + '-' + slot; }
+// ---------- mesh over public MQTT signaling ----------
+const ICE = { iceServers:[
+  { urls:'stun:stun.l.google.com:19302' },
+  { urls:'turn:openrelay.metered.ca:80', username:'openrelayproject', credential:'openrelayproject' },
+  { urls:'turn:openrelay.metered.ca:443', username:'openrelayproject', credential:'openrelayproject' },
+  { urls:'turn:openrelay.metered.ca:443?transport=tcp', username:'openrelayproject', credential:'openrelayproject' },
+]};
+let mqttClient=null, myId=Math.random().toString(36).slice(2,10), peers={}, heartbeat=null;
+function topic(){ return 'blpd-radio-x7k2/' + currentChannel; }
+function publish(obj){ if(mqttClient) mqttClient.publish(topic(), JSON.stringify({from:myId, name:callsign, ...obj})); }
 
-async function claimSlot(channel){
-  for(let slot=1; slot<=SLOTS; slot++){
-    const p = new Peer(peerId(channel, slot), { debug:0, config:{ iceServers:[
-      { urls:'stun:stun.l.google.com:19302' },
-      { urls:'turn:openrelay.metered.ca:80', username:'openrelayproject', credential:'openrelayproject' },
-      { urls:'turn:openrelay.metered.ca:443', username:'openrelayproject', credential:'openrelayproject' },
-      { urls:'turn:openrelay.metered.ca:443?transport=tcp', username:'openrelayproject', credential:'openrelayproject' },
-    ]}});
-    const ok = await new Promise(res => {
-      const to = setTimeout(()=>res(false), 4000);
-      p.on('open', ()=>{ clearTimeout(to); res(true); });
-      p.on('error', err => { clearTimeout(to); res(err.type==='unavailable-id' ? 'taken' : false); });
-    });
-    if(ok===true){ peer=p; mySlot=slot; return true; }
-    try{ p.destroy(); }catch(e){}
-    if(ok===false) return false;
+function ensurePeer(id, name){
+  if(peers[id]){ if(name) peers[id].name=name; return peers[id]; }
+  const pc = new RTCPeerConnection(ICE);
+  const entry = { pc, name:name||'', talking:false, lastSeen:Date.now() };
+  peers[id]=entry;
+  myStream.getTracks().forEach(t=>pc.addTrack(t, myStream));
+  pc.ontrack = e=>playRemote(e.streams[0]);
+  pc.onicecandidate = e=>{ if(e.candidate) publish({type:'ice', to:id, candidate:e.candidate}); };
+  pc.onconnectionstatechange = ()=>{ refreshRoster(); };
+  return entry;
+}
+async function callPeer(id, name){
+  const entry = ensurePeer(id, name);
+  if(entry.pc.signalingState!=='stable' || entry.offered) return;
+  entry.offered = true;
+  const offer = await entry.pc.createOffer();
+  await entry.pc.setLocalDescription(offer);
+  publish({type:'offer', to:id, sdp:entry.pc.localDescription});
+}
+async function onSignal(msg){
+  if(msg.from===myId) return;
+  const entry = ensurePeer(msg.from, msg.name);
+  entry.lastSeen = Date.now();
+  if(msg.type==='hello'){
+    // lower id calls, to avoid both offering
+    if(myId < msg.from) callPeer(msg.from, msg.name);
+    refreshRoster();
+  } else if(msg.type==='offer' && msg.to===myId){
+    await entry.pc.setRemoteDescription(msg.sdp);
+    const answer = await entry.pc.createAnswer();
+    await entry.pc.setLocalDescription(answer);
+    publish({type:'answer', to:msg.from, sdp:entry.pc.localDescription});
+  } else if(msg.type==='answer' && msg.to===myId){
+    if(entry.pc.signalingState==='have-local-offer') await entry.pc.setRemoteDescription(msg.sdp);
+  } else if(msg.type==='ice' && msg.to===myId){
+    try{ await entry.pc.addIceCandidate(msg.candidate); }catch(e){}
+  } else if(msg.type==='talking'){
+    entry.talking = msg.on;
+    if(msg.on){ staticBurst(); setStatus('🎙️ ' + (entry.name||'מישהו') + ' משדר'); }
+    else { beep(880,0.09); setStatus(''); }
+    refreshRoster();
+  } else if(msg.type==='bye'){
+    entry.pc.close(); delete peers[msg.from]; refreshRoster();
   }
-  return false;
-}
-
-function setupConn(slot, dataConn){
-  conns[slot] = conns[slot] || {};
-  conns[slot].data = dataConn;
-  dataConn.on('data', msg => {
-    if(msg.type==='hello'){ conns[slot].name = msg.name; refreshRoster(); }
-    if(msg.type==='talking'){
-      conns[slot].talking = msg.on;
-      if(msg.on){ staticBurst(); setStatus('🎙️ ' + (conns[slot].name||'מישהו') + ' משדר'); }
-      else { beep(880,0.09); setStatus(''); }
-      refreshRoster();
-    }
-  });
-  dataConn.on('close', ()=>{ delete conns[slot]; refreshRoster(); });
-  dataConn.on('open', ()=> dataConn.send({type:'hello', name:callsign}));
-}
-function setupCall(slot, call){
-  conns[slot] = conns[slot] || {};
-  conns[slot].call = call;
-  call.on('stream', stream => playRemote(stream));
-  call.on('close', ()=>{ if(conns[slot]) delete conns[slot].call; });
 }
 
 async function joinChannel(channel){
   if(!await getMic()) return;
   ensureAudio();
-  if(peer){ try{peer.destroy();}catch(e){} peer=null; conns={}; }
+  if(mqttClient){ publish({type:'bye'}); mqttClient.end(true); mqttClient=null; }
+  Object.values(peers).forEach(e=>e.pc.close()); peers={};
+  if(heartbeat) clearInterval(heartbeat);
   currentChannel = channel;
-  setStatus('מתחבר לערוץ…');
   $('radioBox').style.display='block';
   renderChannels();
-  const ok = await claimSlot(channel);
-  if(!ok){ setStatus('החיבור נכשל, נסה שוב'); return; }
-  peer.on('connection', dc => {
-    const slot = parseInt(dc.peer.split('-').pop(),10);
-    setupConn(slot, dc);
+  setStatus('מתחבר לערוץ…');
+  mqttClient = mqtt.connect('wss://broker.emqx.io:8084/mqtt', { clientId:'blpd-'+myId, clean:true });
+  mqttClient.on('connect', ()=>{
+    mqttClient.subscribe(topic());
+    publish({type:'hello'});
+    setStatus('מחובר לערוץ. החזק את הכפתור כדי לשדר.');
+    beep(660,0.1);
+    refreshRoster();
   });
-  peer.on('call', call => {
-    const slot = parseInt(call.peer.split('-').pop(),10);
-    call.answer(myStream);
-    setupCall(slot, call);
-  });
-  // connect to everyone already in channel
-  for(let slot=1; slot<=SLOTS; slot++){
-    if(slot===mySlot) continue;
-    const dc = peer.connect(peerId(channel,slot), { reliable:true });
-    let opened=false;
-    dc.on('open', ()=>{
-      opened=true; setupConn(slot, dc);
-      const call = peer.call(peerId(channel,slot), myStream);
-      if(call) setupCall(slot, call);
+  mqttClient.on('message', (t, payload)=>{ try{ onSignal(JSON.parse(payload.toString())); }catch(e){} });
+  mqttClient.on('error', ()=> setStatus('בעיית חיבור, מנסה שוב…'));
+  heartbeat = setInterval(()=>{
+    publish({type:'hello'});
+    const now=Date.now();
+    Object.keys(peers).forEach(id=>{
+      if(now-peers[id].lastSeen>12000){ peers[id].pc.close(); delete peers[id]; refreshRoster(); }
     });
-    dc.on('error', ()=>{});
-    setTimeout(()=>{ if(!opened){ try{dc.close();}catch(e){} } }, 3500);
-  }
-  setStatus('מחובר לערוץ. החזק את הכפתור כדי לשדר.');
-  // retry connecting to anyone we are not connected to yet
-  setInterval(()=>{
-    if(!peer || currentChannel!==channel) return;
-    for(let slot=1; slot<=SLOTS; slot++){
-      if(slot===mySlot || (conns[slot] && conns[slot].data && conns[slot].data.open)) continue;
-      const dc = peer.connect(peerId(channel,slot), { reliable:true });
-      let opened=false;
-      dc.on('open', ()=>{
-        opened=true; setupConn(slot, dc);
-        if(!conns[slot].call){ const call = peer.call(peerId(channel,slot), myStream); if(call) setupCall(slot, call); }
-      });
-      dc.on('error', ()=>{});
-      setTimeout(()=>{ if(!opened){ try{dc.close();}catch(e){} } }, 3500);
-    }
-  }, 6000);
-  beep(660,0.1);
-  refreshRoster();
+  }, 4000);
+  window.onbeforeunload = ()=>publish({type:'bye'});
 }
 
 // ---------- push to talk ----------
@@ -246,7 +243,7 @@ function setTalking(on){
   $('ptt').classList.toggle('talking', on);
   $('ptt').textContent = on ? '🔴 משדר…' : '🎙️ החזק כדי לשדר';
   if(on){ staticBurst(0.1); beep(1200,0.07,0.08); } else { beep(880,0.09); }
-  Object.values(conns).forEach(c => { if(c.data && c.data.open) c.data.send({type:'talking', on}); });
+  publish({type:'talking', on});
 }
 const ptt = $('ptt');
 ptt.addEventListener('pointerdown', e=>{ e.preventDefault(); ptt.setPointerCapture(e.pointerId); setTalking(true); });
