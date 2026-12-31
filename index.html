@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Blue Line PD — אתר קשר</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; font-family: system-ui, "Segoe UI", Arial, sans-serif; background:#0a1628; color:#eaf2ff; min-height:100vh; }
+  .wrap { max-width:560px; margin:0 auto; padding:20px 16px 40px; }
+  .brand { text-align:center; margin:10px 0 4px; letter-spacing:4px; color:#4da3ff; font-weight:700; font-size:13px; }
+  h1 { text-align:center; margin:0 0 6px; font-size:34px; }
+  .sub { text-align:center; color:#a9c3e8; margin:0 0 20px; line-height:1.6; }
+  .card { background:#122540; border:1px solid #1f3f6e; border-radius:18px; padding:16px; margin-bottom:14px; }
+  label { display:block; margin-bottom:8px; color:#a9c3e8; font-size:14px; }
+  .row { display:flex; gap:10px; }
+  input { flex:1; padding:14px; border-radius:12px; border:1px solid #2a4d85; background:#0a1a33; color:#fff; font-size:17px; text-align:right; }
+  button { border:0; border-radius:12px; padding:14px 20px; font-size:16px; font-weight:700; cursor:pointer; background:#1f6feb; color:#fff; }
+  button:disabled { opacity:.45; cursor:default; }
+  .chan { display:flex; align-items:center; justify-content:space-between; gap:10px; background:#122540; border:1px solid #1f3f6e; border-radius:16px; padding:14px 16px; margin-bottom:10px; }
+  .chan.active { border-color:#4da3ff; background:#16325c; }
+  .chan .name { font-size:18px; font-weight:700; }
+  .chan .freq { color:#4da3ff; font-size:13px; direction:ltr; }
+  .chan .who { color:#a9c3e8; font-size:13px; margin-top:3px; }
+  #ptt { width:100%; padding:34px 10px; font-size:24px; border-radius:22px; background:#14532d; border:3px solid #22c55e; user-select:none; touch-action:none; }
+  #ptt.talking { background:#7f1d1d; border-color:#ef4444; }
+  #status { text-align:center; color:#a9c3e8; margin:12px 0; min-height:22px; }
+  .warn { background:#3a2f10; border:1px solid #a16207; color:#fde68a; border-radius:14px; padding:14px; line-height:1.7; display:none; margin-bottom:14px; }
+  .talking-name { color:#f87171; font-weight:700; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">BLUE LINE PD</div>
+  <h1>📻 אתר קשר</h1>
+  <p class="sub">רדיו קולי לשחקני היחידה. נכנסים עם אות קריאה, בוחרים ערוץ, מחזיקים את כפתור השידור (או מקש Alt במחשב) ומדברים.</p>
+
+  <div class="warn" id="warn"></div>
+
+  <div class="card" id="joinCard">
+    <label>אות קריאה / שם ברדיו</label>
+    <div class="row">
+      <input id="callsign" placeholder="לדוגמה: יחידה 12" maxlength="24">
+      <button id="enterBtn">כניסה לקשר</button>
+    </div>
+  </div>
+
+  <div id="channels"></div>
+
+  <div id="radioBox" style="display:none">
+    <div id="status"></div>
+    <button id="ptt">🎙️ החזק כדי לשדר</button>
+    <p class="sub" style="margin-top:12px">במחשב אפשר גם להחזיק את מקש <b>Alt</b></p>
+  </div>
+</div>
+
+<script>
+const CHANNELS = [
+  { id:'main',  name:'קשר מוקד ראשי', freq:'460.100' },
+  { id:'sub',   name:'קשר מוקד משני', freq:'460.200' },
+  { id:'team1', name:'קשר צוות 1', freq:'461.100' },
+  { id:'team2', name:'קשר צוות 2', freq:'461.200' },
+  { id:'team3', name:'קשר צוות 3', freq:'461.300' },
+  { id:'team4', name:'קשר צוות 4', freq:'461.400' },
+  { id:'team5', name:'קשר צוות 5', freq:'461.500' },
+];
+const PREFIX = 'blpd-radio-x7k2-';
+const SLOTS = 24;
+let callsign = '', myStream = null, peer = null, mySlot = 0, currentChannel = null;
+let conns = {};   // slot -> {data, call, name, talking}
+let audioCtx = null, talking = false;
+
+const $ = id => document.getElementById(id);
+function setStatus(t){ $('status').textContent = t; }
+function showWarn(t){ const w=$('warn'); w.style.display='block'; w.innerHTML=t; }
+
+function renderChannels(){
+  $('channels').innerHTML = CHANNELS.map(c => `
+    <div class="chan ${currentChannel===c.id?'active':''}" id="chan-${c.id}">
+      <div>
+        <div class="name">${c.name}</div>
+        <div class="freq">CH · ${c.freq}</div>
+        <div class="who" id="who-${c.id}">${currentChannel===c.id ? rosterText() : ''}</div>
+      </div>
+      <button ${!callsign || currentChannel===c.id ? 'disabled' : ''} onclick="joinChannel('${c.id}')">
+        ${currentChannel===c.id ? 'מחובר' : 'הצטרף'}
+      </button>
+    </div>`).join('');
+}
+function rosterText(){
+  const names = [callsign + ' (אני)'];
+  Object.values(conns).forEach(c => { if(c.name) names.push(c.name + (c.talking ? ' 🎙️' : '')); });
+  return names.join(' · ');
+}
+function refreshRoster(){ if(currentChannel){ const el=$('who-'+currentChannel); if(el) el.innerHTML = rosterText(); } }
+
+// ---------- radio sound ----------
+function ensureAudio(){
+  if(!audioCtx) audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+  if(audioCtx.state==='suspended') audioCtx.resume();
+}
+function beep(freq, dur, gain=0.12){
+  ensureAudio();
+  const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+  o.frequency.value=freq; g.gain.value=gain;
+  o.connect(g).connect(audioCtx.destination);
+  o.start(); g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime+dur);
+  o.stop(audioCtx.currentTime+dur);
+}
+function staticBurst(dur=0.14){
+  ensureAudio();
+  const len = audioCtx.sampleRate*dur, buf = audioCtx.createBuffer(1,len,audioCtx.sampleRate);
+  const d = buf.getChannelData(0);
+  for(let i=0;i<len;i++) d[i]=(Math.random()*2-1)*0.25;
+  const src=audioCtx.createBufferSource(); src.buffer=buf;
+  const f=audioCtx.createBiquadFilter(); f.type='bandpass'; f.frequency.value=1800;
+  const g=audioCtx.createGain(); g.gain.value=0.5;
+  src.connect(f).connect(g).connect(audioCtx.destination); src.start();
+}
+function playRemote(stream){
+  ensureAudio();
+  const src = audioCtx.createMediaStreamSource(stream);
+  const hp = audioCtx.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=350;
+  const lp = audioCtx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=3200;
+  const comp = audioCtx.createDynamicsCompressor();
+  // faint static under voice
+  const len=audioCtx.sampleRate*2, buf=audioCtx.createBuffer(1,len,audioCtx.sampleRate), d=buf.getChannelData(0);
+  for(let i=0;i<len;i++) d[i]=(Math.random()*2-1)*0.012;
+  const noise=audioCtx.createBufferSource(); noise.buffer=buf; noise.loop=true;
+  const ng=audioCtx.createGain(); ng.gain.value=0.6;
+  src.connect(hp).connect(lp).connect(comp).connect(audioCtx.destination);
+  noise.connect(ng).connect(audioCtx.destination); noise.start();
+  const el=document.createElement('audio'); el.srcObject=stream; el.muted=true; el.play().catch(()=>{});
+}
+
+// ---------- mic ----------
+async function getMic(){
+  if(myStream) return true;
+  try {
+    myStream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true } });
+  } catch(e1) {
+    try { myStream = await navigator.mediaDevices.getUserMedia({ audio:true }); }
+    catch(e2){
+      showWarn('🎙️ <b>המיקרופון חסום.</b> לחץ על סמל המנעול ליד כתובת האתר ← הרשאות ← מיקרופון ← אפשר, ואז רענן את הדף. באייפון: הגדרות ← הדפדפן שלך ← מיקרופון ← הפעל.<br>קוד שגיאה: ' + e2.name);
+      return false;
+    }
+  }
+  myStream.getAudioTracks().forEach(t => t.enabled = false);
+  return true;
+}
+
+// ---------- peer mesh ----------
+function peerId(channel, slot){ return PREFIX + channel + '-' + slot; }
+
+async function claimSlot(channel){
+  for(let slot=1; slot<=SLOTS; slot++){
+    const p = new Peer(peerId(channel, slot), { debug:0 });
+    const ok = await new Promise(res => {
+      const to = setTimeout(()=>res(false), 4000);
+      p.on('open', ()=>{ clearTimeout(to); res(true); });
+      p.on('error', err => { clearTimeout(to); res(err.type==='unavailable-id' ? 'taken' : false); });
+    });
+    if(ok===true){ peer=p; mySlot=slot; return true; }
+    try{ p.destroy(); }catch(e){}
+    if(ok===false) return false;
+  }
+  return false;
+}
+
+function setupConn(slot, dataConn){
+  conns[slot] = conns[slot] || {};
+  conns[slot].data = dataConn;
+  dataConn.on('data', msg => {
+    if(msg.type==='hello'){ conns[slot].name = msg.name; refreshRoster(); }
+    if(msg.type==='talking'){
+      conns[slot].talking = msg.on;
+      if(msg.on){ staticBurst(); setStatus('🎙️ ' + (conns[slot].name||'מישהו') + ' משדר'); }
+      else { beep(880,0.09); setStatus(''); }
+      refreshRoster();
+    }
+  });
+  dataConn.on('close', ()=>{ delete conns[slot]; refreshRoster(); });
+  dataConn.on('open', ()=> dataConn.send({type:'hello', name:callsign}));
+}
+function setupCall(slot, call){
+  conns[slot] = conns[slot] || {};
+  conns[slot].call = call;
+  call.on('stream', stream => playRemote(stream));
+  call.on('close', ()=>{ if(conns[slot]) delete conns[slot].call; });
+}
+
+async function joinChannel(channel){
+  if(!await getMic()) return;
+  ensureAudio();
+  if(peer){ try{peer.destroy();}catch(e){} peer=null; conns={}; }
+  currentChannel = channel;
+  setStatus('מתחבר לערוץ…');
+  $('radioBox').style.display='block';
+  renderChannels();
+  const ok = await claimSlot(channel);
+  if(!ok){ setStatus('החיבור נכשל, נסה שוב'); return; }
+  peer.on('connection', dc => {
+    const slot = parseInt(dc.peer.split('-').pop(),10);
+    setupConn(slot, dc);
+  });
+  peer.on('call', call => {
+    const slot = parseInt(call.peer.split('-').pop(),10);
+    call.answer(myStream);
+    setupCall(slot, call);
+  });
+  // connect to everyone already in channel
+  for(let slot=1; slot<=SLOTS; slot++){
+    if(slot===mySlot) continue;
+    const dc = peer.connect(peerId(channel,slot), { reliable:true });
+    let opened=false;
+    dc.on('open', ()=>{
+      opened=true; setupConn(slot, dc);
+      const call = peer.call(peerId(channel,slot), myStream);
+      if(call) setupCall(slot, call);
+    });
+    dc.on('error', ()=>{});
+    setTimeout(()=>{ if(!opened){ try{dc.close();}catch(e){} } }, 3500);
+  }
+  setStatus('מחובר לערוץ. החזק את הכפתור כדי לשדר.');
+  beep(660,0.1);
+  refreshRoster();
+}
+
+// ---------- push to talk ----------
+function setTalking(on){
+  if(on===talking || !myStream || !currentChannel) return;
+  talking = on;
+  myStream.getAudioTracks().forEach(t => t.enabled = on);
+  $('ptt').classList.toggle('talking', on);
+  $('ptt').textContent = on ? '🔴 משדר…' : '🎙️ החזק כדי לשדר';
+  if(on){ staticBurst(0.1); beep(1200,0.07,0.08); } else { beep(880,0.09); }
+  Object.values(conns).forEach(c => { if(c.data && c.data.open) c.data.send({type:'talking', on}); });
+}
+const ptt = $('ptt');
+ptt.addEventListener('pointerdown', e=>{ e.preventDefault(); ptt.setPointerCapture(e.pointerId); setTalking(true); });
+['pointerup','pointercancel'].forEach(ev => ptt.addEventListener(ev, ()=>setTalking(false)));
+window.addEventListener('keydown', e=>{ if(e.code==='AltLeft'||e.code==='AltRight'){ e.preventDefault(); if(!e.repeat) setTalking(true); } });
+window.addEventListener('keyup', e=>{ if(e.code==='AltLeft'||e.code==='AltRight'){ e.preventDefault(); setTalking(false); } });
+window.addEventListener('blur', ()=>setTalking(false));
+
+$('enterBtn').onclick = async () => {
+  const name = $('callsign').value.trim();
+  if(!name){ $('callsign').focus(); return; }
+  callsign = name;
+  ensureAudio();
+  await getMic();
+  $('joinCard').style.display='none';
+  renderChannels();
+};
+$('callsign').addEventListener('keydown', e=>{ if(e.key==='Enter') $('enterBtn').click(); });
+renderChannels();
+</script>
+</body>
+</html>
