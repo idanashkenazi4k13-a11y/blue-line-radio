@@ -119,19 +119,10 @@ function staticBurst(dur=0.14){
   src.connect(f).connect(g).connect(audioCtx.destination); src.start();
 }
 function playRemote(stream){
-  ensureAudio();
-  const src = audioCtx.createMediaStreamSource(stream);
-  const hp = audioCtx.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=350;
-  const lp = audioCtx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=3200;
-  const comp = audioCtx.createDynamicsCompressor();
-  // faint static under voice
-  const len=audioCtx.sampleRate*2, buf=audioCtx.createBuffer(1,len,audioCtx.sampleRate), d=buf.getChannelData(0);
-  for(let i=0;i<len;i++) d[i]=(Math.random()*2-1)*0.012;
-  const noise=audioCtx.createBufferSource(); noise.buffer=buf; noise.loop=true;
-  const ng=audioCtx.createGain(); ng.gain.value=0.6;
-  src.connect(hp).connect(lp).connect(comp).connect(audioCtx.destination);
-  noise.connect(ng).connect(audioCtx.destination); noise.start();
-  const el=document.createElement('audio'); el.srcObject=stream; el.muted=true; el.play().catch(()=>{});
+  const el=document.createElement('audio');
+  el.srcObject=stream; el.autoplay=true; el.playsInline=true;
+  document.body.appendChild(el);
+  el.play().catch(()=>{});
 }
 
 // ---------- mic ----------
@@ -155,7 +146,12 @@ function peerId(channel, slot){ return PREFIX + channel + '-' + slot; }
 
 async function claimSlot(channel){
   for(let slot=1; slot<=SLOTS; slot++){
-    const p = new Peer(peerId(channel, slot), { debug:0 });
+    const p = new Peer(peerId(channel, slot), { debug:0, config:{ iceServers:[
+      { urls:'stun:stun.l.google.com:19302' },
+      { urls:'turn:openrelay.metered.ca:80', username:'openrelayproject', credential:'openrelayproject' },
+      { urls:'turn:openrelay.metered.ca:443', username:'openrelayproject', credential:'openrelayproject' },
+      { urls:'turn:openrelay.metered.ca:443?transport=tcp', username:'openrelayproject', credential:'openrelayproject' },
+    ]}});
     const ok = await new Promise(res => {
       const to = setTimeout(()=>res(false), 4000);
       p.on('open', ()=>{ clearTimeout(to); res(true); });
@@ -223,6 +219,21 @@ async function joinChannel(channel){
     setTimeout(()=>{ if(!opened){ try{dc.close();}catch(e){} } }, 3500);
   }
   setStatus('מחובר לערוץ. החזק את הכפתור כדי לשדר.');
+  // retry connecting to anyone we are not connected to yet
+  setInterval(()=>{
+    if(!peer || currentChannel!==channel) return;
+    for(let slot=1; slot<=SLOTS; slot++){
+      if(slot===mySlot || (conns[slot] && conns[slot].data && conns[slot].data.open)) continue;
+      const dc = peer.connect(peerId(channel,slot), { reliable:true });
+      let opened=false;
+      dc.on('open', ()=>{
+        opened=true; setupConn(slot, dc);
+        if(!conns[slot].call){ const call = peer.call(peerId(channel,slot), myStream); if(call) setupCall(slot, call); }
+      });
+      dc.on('error', ()=>{});
+      setTimeout(()=>{ if(!opened){ try{dc.close();}catch(e){} } }, 3500);
+    }
+  }, 6000);
   beep(660,0.1);
   refreshRoster();
 }
