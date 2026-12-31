@@ -46,13 +46,17 @@
     </div>
   </div>
 
+  <div class="card">
+    <button id="testBtn" style="width:100%;background:#1f3f6e">🔊 בדיקת שמע עצמי</button>
+    <div id="testStatus" style="text-align:center;color:#a9c3e8;margin-top:10px"></div>
+  </div>
+
   <div id="channels"></div>
 
   <div id="radioBox" style="display:none">
     <div id="status"></div>
     <div class="card" id="rosterBox" style="text-align:center;font-size:17px;line-height:1.7"></div>
     <button id="ptt">🎙️ החזק כדי לשדר</button>
-    <button id="testBtn" style="width:100%;margin-top:12px;background:#1f3f6e">🔊 בדיקת שמע</button>
     <p class="sub" style="margin-top:12px">במחשב אפשר גם להחזיק את מקש <b>Alt</b></p>
   </div>
 </div>
@@ -304,7 +308,7 @@ document.addEventListener('pointerdown', ()=>{
 $('testBtn').onclick = async () => {
   ensureAudio();
   if(!await getMic()) return;
-  setStatus('🔊 בדיקת שמע: דבר עכשיו 3 שניות…');
+  $('testStatus').textContent='🔊 דבר עכשיו 3 שניות…';
   staticBurst(); beep(1200,0.1);
   try{
     const chunks=[]; const rec=new MediaRecorder(myStream);
@@ -313,14 +317,14 @@ $('testBtn').onclick = async () => {
       const blob=new Blob(chunks,{type:rec.mimeType||'audio/webm'});
       const el=document.createElement('audio');
       el.src=URL.createObjectURL(blob);
-      el.onended=()=>{ beep(880,0.1); setStatus('✅ אם שמעת את עצמך, השמע תקין'); };
+      el.onended=()=>{ beep(880,0.1); $('testStatus').textContent='✅ אם שמעת את עצמך, השמע תקין'; };
       document.body.appendChild(el);
-      setStatus('▶️ משמיע את ההקלטה שלך…');
-      el.play().catch(()=>setStatus('לא הצלחתי להשמיע, נסה שוב'));
+      $('testStatus').textContent='▶️ משמיע את ההקלטה שלך…';
+      el.play().catch(()=>$('testStatus').textContent='לא הצלחתי להשמיע, נסה שוב');
     };
     rec.start();
     setTimeout(()=>{ if(rec.state!=='inactive') rec.stop(); }, 3000);
-  }catch(e){ setStatus('בדיקת השמע נכשלה: '+e.name); }
+  }catch(e){ $('testStatus').textContent='בדיקת השמע נכשלה: '+e.name; }
 };
 renderChannels();
 </script>
