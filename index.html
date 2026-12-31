@@ -132,7 +132,7 @@ function staticBurst(dur=0.14){
 }
 function playRemote(stream){
   const el=document.createElement('audio');
-  el.srcObject=stream; el.autoplay=true; el.playsInline=true;
+  el.srcObject=stream; el.autoplay=true; el.playsInline=true; el.dataset.live='1';
   document.body.appendChild(el);
   el.play().catch(()=>{});
 }
@@ -216,7 +216,7 @@ async function onSignal(msg){
     setStatus('🎙️ ' + (entry.name||'מישהו') + ' משדר');
     const el=document.createElement('audio');
     el.src='data:'+msg.mime+';base64,'+msg.data;
-    el.onended=()=>{ beep(880,0.09); setStatus(''); };
+    el.onended=()=>{ beep(880,0.09); setStatus(''); el.remove(); };
     document.body.appendChild(el);
     el.play().catch(()=>{});
   } else if(msg.type==='bye'){
@@ -303,7 +303,7 @@ $('enterBtn').onclick = async () => {
 $('callsign').addEventListener('keydown', e=>{ if(e.key==='Enter') $('enterBtn').click(); });
 document.addEventListener('pointerdown', ()=>{
   ensureAudio();
-  document.querySelectorAll('audio').forEach(el=>el.play().catch(()=>{}));
+  document.querySelectorAll('audio[data-live]').forEach(el=>el.play().catch(()=>{}));
 });
 $('testBtn').onclick = async () => {
   ensureAudio();
@@ -317,7 +317,7 @@ $('testBtn').onclick = async () => {
       const blob=new Blob(chunks,{type:rec.mimeType||'audio/webm'});
       const el=document.createElement('audio');
       el.src=URL.createObjectURL(blob);
-      el.onended=()=>{ beep(880,0.1); $('testStatus').textContent='✅ אם שמעת את עצמך, השמע תקין'; };
+      el.onended=()=>{ beep(880,0.1); $('testStatus').textContent='✅ אם שמעת את עצמך, השמע תקין'; el.remove(); };
       document.body.appendChild(el);
       $('testStatus').textContent='▶️ משמיע את ההקלטה שלך…';
       el.play().catch(()=>$('testStatus').textContent='לא הצלחתי להשמיע, נסה שוב');
