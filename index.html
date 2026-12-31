@@ -176,7 +176,7 @@ function ensurePeer(id, name){
   const entry = { pc, name:name||'', talking:false, lastSeen:Date.now() };
   peers[id]=entry;
   sendStream.getTracks().forEach(t=>pc.addTrack(t, sendStream));
-  pc.ontrack = e=>playRemote(e.streams[0]);
+  pc.ontrack = ()=>{};
   pc.onicecandidate = e=>{ if(e.candidate) publish({type:'ice', to:id, candidate:e.candidate}); };
   pc.onconnectionstatechange = ()=>{ refreshRoster(); };
   return entry;
