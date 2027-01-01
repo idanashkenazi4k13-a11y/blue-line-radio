@@ -130,6 +130,48 @@ function staticBurst(dur=0.14){
   const g=audioCtx.createGain(); g.gain.value=0.5;
   src.connect(f).connect(g).connect(audioCtx.destination); src.start();
 }
+
+async function playRadioClip(mime, b64, onended){
+  ensureAudio();
+  try{
+    const bin=atob(b64); const bytes=new Uint8Array(bin.length);
+    for(let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+    const buf=await audioCtx.decodeAudioData(bytes.buffer.slice(0));
+    const src=audioCtx.createBufferSource(); src.buffer=buf;
+    const hp=audioCtx.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=420;
+    const lp=audioCtx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=2700;
+    const peak=audioCtx.createBiquadFilter(); peak.type='peaking'; peak.frequency.value=1500; peak.gain.value=7;
+    const shaper=audioCtx.createWaveShaper();
+    const curve=new Float32Array(256);
+    for(let i=0;i<256;i++){ const x=i/128-1; curve[i]=Math.tanh(2.2*x); }
+    shaper.curve=curve;
+    const comp=audioCtx.createDynamicsCompressor();
+    comp.threshold.value=-28; comp.ratio.value=12; comp.attack.value=0.002; comp.release.value=0.12;
+    const g=audioCtx.createGain(); g.gain.value=1.15;
+    src.connect(hp).connect(lp).connect(peak).connect(shaper).connect(comp).connect(g).connect(audioCtx.destination);
+    // wind/static bed under the voice
+    const nlen=audioCtx.sampleRate*Math.max(1,buf.duration+0.2);
+    const nbuf=audioCtx.createBuffer(1,nlen,audioCtx.sampleRate);
+    const nd=nbuf.getChannelData(0); let last=0;
+    for(let i=0;i<nlen;i++){ const w=Math.random()*2-1; last=(last+0.06*w)/1.06; nd[i]=last*2.6 + w*0.05; }
+    const noise=audioCtx.createBufferSource(); noise.buffer=nbuf;
+    const nf=audioCtx.createBiquadFilter(); nf.type='bandpass'; nf.frequency.value=900; nf.Q.value=0.45;
+    const ng=audioCtx.createGain(); ng.gain.value=0.16;
+    const lfo=audioCtx.createOscillator(); lfo.frequency.value=0.35;
+    const lfoG=audioCtx.createGain(); lfoG.gain.value=0.07;
+    lfo.connect(lfoG).connect(ng.gain);
+    noise.connect(nf).connect(ng).connect(audioCtx.destination);
+    staticBurst(0.12);
+    src.start(); noise.start(); lfo.start();
+    src.onended=()=>{ try{noise.stop();lfo.stop();}catch(e){} staticBurst(0.1); beep(880,0.09); if(onended) onended(); };
+  }catch(e){
+    const el=document.createElement('audio');
+    el.src='data:'+mime+';base64,'+b64;
+    el.onended=()=>{ beep(880,0.09); if(onended) onended(); el.remove(); };
+    document.body.appendChild(el); el.play().catch(()=>{});
+  }
+}
+
 function playRemote(stream){
   const el=document.createElement('audio');
   el.srcObject=stream; el.autoplay=true; el.playsInline=true; el.dataset.live='1';
@@ -220,11 +262,7 @@ async function onSignal(msg){
   } else if(msg.type==='clip'){
     staticBurst();
     setStatus('🎙️ ' + (entry.name||'מישהו') + ' משדר');
-    const el=document.createElement('audio');
-    el.src='data:'+msg.mime+';base64,'+msg.data;
-    el.onended=()=>{ beep(880,0.09); setStatus(''); channelBusy=false; updatePtt(); el.remove(); };
-    document.body.appendChild(el);
-    el.play().catch(()=>{});
+    playRadioClip(msg.mime, msg.data, ()=>{ setStatus(''); channelBusy=false; updatePtt(); });
   } else if(msg.type==='bye'){
     entry.pc.close(); delete peers[msg.from]; refreshRoster();
   }
