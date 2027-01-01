@@ -163,11 +163,11 @@ async function playRadioClip(mime, b64, onended){
     noise.connect(nf).connect(ng).connect(audioCtx.destination);
     staticBurst(0.12);
     src.start(); noise.start(); lfo.start();
-    src.onended=()=>{ try{noise.stop();lfo.stop();}catch(e){} staticBurst(0.1); beep(880,0.09); if(onended) onended(); };
+    src.onended=()=>{ try{noise.stop();lfo.stop();}catch(e){} if(onended) onended(); };
   }catch(e){
     const el=document.createElement('audio');
     el.src='data:'+mime+';base64,'+b64;
-    el.onended=()=>{ beep(880,0.09); if(onended) onended(); el.remove(); };
+    el.onended=()=>{ if(onended) onended(); el.remove(); };
     document.body.appendChild(el); el.play().catch(()=>{});
   }
 }
@@ -209,6 +209,9 @@ const ICE = { iceServers:[
 ]};
 let channelBusy=false, busyTimer=null;
 let recorder=null, recChunks=[], recTimer=null;
+let clipQueue=[], clipPlaying=false;
+function queueClip(mime,data,name){ clipQueue.push({mime,data,name}); if(!clipPlaying) nextClip(); }
+function nextClip(){ const c=clipQueue.shift(); if(!c){ clipPlaying=false; setStatus(''); channelBusy=false; updatePtt(); return; } clipPlaying=true; channelBusy=true; updatePtt(); setStatus('🎙️ '+(c.name||'מישהו')+' משדר'); playRadioClip(c.mime,c.data,nextClip); }
 let mqttClient=null, myId=Math.random().toString(36).slice(2,10), peers={}, heartbeat=null;
 function topic(){ return 'blpd-radio-x7k2/' + currentChannel; }
 function publish(obj){ if(mqttClient) mqttClient.publish(topic(), JSON.stringify({from:myId, name:callsign, ...obj})); }
@@ -256,13 +259,11 @@ async function onSignal(msg){
       busyTimer=setTimeout(()=>{ channelBusy=false; updatePtt(); }, 12000);
       staticBurst(); setStatus('🎙️ ' + (entry.name||'מישהו') + ' משדר — הערוץ תפוס');
     } else {
-      beep(880,0.09); setStatus('');
+      if(!clipPlaying && !clipQueue.length){ beep(880,0.09); setStatus(''); channelBusy=false; }
     }
     updatePtt(); refreshRoster();
   } else if(msg.type==='clip'){
-    staticBurst();
-    setStatus('🎙️ ' + (entry.name||'מישהו') + ' משדר');
-    playRadioClip(msg.mime, msg.data, ()=>{ setStatus(''); channelBusy=false; updatePtt(); });
+    queueClip(msg.mime, msg.data, entry.name);
   } else if(msg.type==='bye'){
     entry.pc.close(); delete peers[msg.from]; refreshRoster();
   }
@@ -315,20 +316,27 @@ function setTalking(on){
   $('ptt').textContent = on ? '🔴 משדר…' : '🎙️ החזק כדי לשדר';
   if(on){
     staticBurst(0.1); beep(1200,0.07,0.08);
-    try{
-      recChunks=[];
-      recorder=new MediaRecorder(myStream);
-      recorder.ondataavailable=e=>{ if(e.data.size) recChunks.push(e.data); };
-      recorder.onstop=()=>{
-        const blob=new Blob(recChunks,{type:recorder.mimeType||'audio/webm'});
-        if(blob.size<800 || blob.size>220000) return;
-        const r=new FileReader();
-        r.onload=()=>publish({type:'clip', mime:blob.type, data:r.result.split(',')[1]});
-        r.readAsDataURL(blob);
-      };
-      recorder.start();
-      recTimer=setTimeout(()=>setTalking(false), 10000);
-    }catch(e){}
+    const segment=()=>{
+      if(!talking) return;
+      try{
+        recChunks=[];
+        recorder=new MediaRecorder(myStream);
+        recorder.ondataavailable=e=>{ if(e.data.size) recChunks.push(e.data); };
+        recorder.onstop=()=>{
+          const blob=new Blob(recChunks,{type:recorder.mimeType||'audio/webm'});
+          if(blob.size>=500 && blob.size<=220000){
+            const r=new FileReader();
+            r.onload=()=>publish({type:'clip', mime:blob.type, data:r.result.split(',')[1]});
+            r.readAsDataURL(blob);
+          }
+          if(talking) segment();
+        };
+        recorder.start();
+        recTimer=setTimeout(()=>{ if(recorder && recorder.state!=='inactive') recorder.stop(); }, 900);
+      }catch(e){}
+    };
+    segment();
+    setTimeout(()=>{ if(talking) setTalking(false); }, 30000);
   } else {
     beep(880,0.09);
     clearTimeout(recTimer);
